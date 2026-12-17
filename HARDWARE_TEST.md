@@ -15,8 +15,8 @@ of these at once. Stage E and later use the installed setup (`sudo python3 insta
 
 | Board | OS | Result |
 | --- | --- | --- |
-| Pi Zero W | Raspberry Pi OS 13 (Trixie) | A to E, F1 to F7; failover AP re-checked after a full `apt upgrade` (kernel 6.18.60, new WiFi firmware) |
-| Pi 3B+ | Raspberry Pi OS Lite, 64-bit | Fresh install from the installer; E1 and E2 (boot fallback, failover, rejoin); the admin page, F6 (logs) and F7 (link check) |
+| Pi Zero W | Raspberry Pi OS 13 (Trixie) | A to E, F1 to F8; failover AP re-checked after two full `apt full-upgrade` runs (kernels 6.18.60 and 6.18.65, new WiFi firmware); `ghostap stop` rejoin and failover re-arm |
+| Pi 3B+ | Raspberry Pi OS Lite, 64-bit | Fresh install from the installer; E1 and E2 (boot fallback, failover, rejoin); the admin page, F6 (logs), F7 (link check) and F8 (Danger zone) |
 
 Pi 4 and Pi 5 are expected to work but have not been run through this list yet.
 

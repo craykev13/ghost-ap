@@ -36,6 +36,10 @@ sudo reboot               # try the real boot fallback
 ghostap status            # what mode is it in? (no sudo needed)
 ```
 
+On a terminal, anything that takes time shows a live line: `[*]` while it works, then `[+]` when
+it's done or `[-]` if it failed. Add `--verbose` to a `ghostap` command to see every command it
+runs instead. Redirected output and the system journal always get the plain log.
+
 Unattended: `sudo python3 install.py --yes --generate-password --ssid MyPi --country US`
 (see `python3 install.py --help` for every flag).
 

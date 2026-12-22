@@ -75,6 +75,43 @@ HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 log = logging.getLogger("ghostap")
 
 
+# --------------------------------------------------------------------------
+# Progress lines for someone watching a terminal (see progress.py). At boot, under systemd
+# and when output goes to a file this stays off and nothing below does anything.
+# --------------------------------------------------------------------------
+
+class _QuietStep:
+    def done(self, result: str) -> None: ...
+    def fail(self, result: str) -> None: ...
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+
+
+_ui = None
+
+
+def step(text: str):
+    return _ui.step(text) if _ui is not None else _QuietStep()
+
+
+def _start_ui(stream):
+    """Decoration only: if anything about it doesn't work, carry on with plain log lines."""
+    try:
+        if not stream.isatty():
+            return None
+        spec = importlib.util.spec_from_file_location(
+            "ghostap_progress", Path(__file__).resolve().parent / "progress.py")
+        progress = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(progress)
+        if not progress.wanted(stream):
+            return None
+        ui = progress.Console(stream)
+        ui.log_handler = progress.LogHandler(ui)
+        return ui
+    except Exception:       # noqa: BLE001
+        return None
+
+
 class GhostAPError(Exception):
     """Something we can explain to the user in one line."""
 
@@ -1084,6 +1121,16 @@ def wait_for_wifi(sh: Shell, cfg: Config, timeout: int | None = None) -> bool:
     if sh.dry_run:
         log.info("(dry run) not waiting for a WiFi connection; assuming none")
         return False
+    with step("Looking for a known WiFi network") as looking:
+        joined = _wait_for_wifi(sh, cfg, timeout)
+        if joined:
+            looking.done("connected")
+        else:
+            looking.fail(f"none after {timeout}s")
+    return joined
+
+
+def _wait_for_wifi(sh: Shell, cfg: Config, timeout: int) -> bool:
     deadline = sh.monotonic() + timeout
     last_nudge: float | None = None
     while True:
@@ -1344,12 +1391,15 @@ def wait_for_reconnect(sh: Shell, cfg: Config) -> bool | None:
         log.info("(dry run) would wait up to %ss for WiFi to reconnect", cfg.reconnect_timeout)
         return None
     deadline = sh.monotonic() + cfg.reconnect_timeout
-    while True:
-        if wifi_connected(sh, cfg.interface):
-            return True
-        if sh.monotonic() >= deadline:
-            return False
-        sh.sleep(1)
+    with step("Waiting for WiFi to reconnect") as waiting:
+        while True:
+            if wifi_connected(sh, cfg.interface):
+                waiting.done("connected")
+                return True
+            if sh.monotonic() >= deadline:
+                waiting.fail(f"not after {cfg.reconnect_timeout}s")
+                return False
+            sh.sleep(1)
 
 
 def _unwind(sh: Shell, cfg: Config, *, wait: bool | None = None,
@@ -1360,7 +1410,7 @@ def _unwind(sh: Shell, cfg: Config, *, wait: bool | None = None,
 
     Returns True (reconnected), False (radio is NetworkManager's again but no WiFi
     connection), or None (not waited: there was no network to go back to)."""
-    with _signals_blocked():
+    with _signals_blocked(), step("Handing the radio back to NetworkManager"):
         state = read_state() or {}
         original = state.get("original_connection") or original_hint
         _kill_daemons(sh)
@@ -1503,8 +1553,10 @@ def _begin_ap(sh: Shell, cfg: Config, *, purpose: str, rescue_seconds: int,
     try:
         due = sh.wallclock() + rescue_seconds
         try:
-            arm_rescue(sh, rescue_seconds,
-                       recover_command(cfg, expect=purpose, original=original))
+            with step("Arming the rescue timer") as arming:
+                arm_rescue(sh, rescue_seconds,
+                           recover_command(cfg, expect=purpose, original=original))
+                arming.done(f"{rescue_seconds}s")
             deadline = due
         except Interrupted:
             raise
@@ -1524,10 +1576,12 @@ def _begin_ap(sh: Shell, cfg: Config, *, purpose: str, rescue_seconds: int,
             "deadline": deadline,
         }
         write_state(sh, state)
-        start_ap(sh, cfg)
+        with step(f"Bringing up '{cfg.ssid}'"):
+            start_ap(sh, cfg)
         if cfg.snapshots:
-            take_snapshot(sh, cfg, "AP up")
-            arm_snapshot(sh, cfg)
+            with step("Saving a radio snapshot"):
+                take_snapshot(sh, cfg, "AP up")
+                arm_snapshot(sh, cfg)
         return state
     except NotStarted:
         raise
@@ -2293,7 +2347,8 @@ def render_preflight(f: HostFacts, findings: list) -> str:
 
 
 def cmd_preflight(cfg: Config, sh: Shell) -> int:
-    facts = gather_facts(sh, cfg.interface if cfg else "wlan0")
+    with step("Checking this Pi"):
+        facts = gather_facts(sh, cfg.interface if cfg else "wlan0")
     findings = judge(facts)
     print(render_preflight(facts, findings))
     return 1 if verdict(findings) == BLOCK else 0
@@ -2301,6 +2356,9 @@ def cmd_preflight(cfg: Config, sh: Shell) -> int:
 
 # Commands that only look, so they don't read the passphrase file (and don't need root to).
 READ_ONLY = ("status", "preflight", "gui")
+
+# Commands people run by hand and wait for. They get progress lines when on a terminal.
+WATCHED = ("start", "stop", "status", "recover", "test", "failover", "snapshot", "preflight")
 
 COMMANDS = {"start": cmd_start, "stop": cmd_stop, "status": cmd_status,
             "recover": cmd_recover, "test": cmd_test_start,
@@ -2349,6 +2407,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
     p.add_argument("--dry-run", action="store_true",
                    help="show what would happen; change nothing")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="on a terminal: show every command being run, not the progress lines")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--commit", action="store_true", help="(test) keep the test AP")
     group.add_argument("--abort", action="store_true", help="(test) revert the test now")
@@ -2386,7 +2446,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR {e}", file=sys.stderr)
             return 1
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    global _ui
+    if args.command in WATCHED and not (args.dry_run or args.verbose):
+        _ui = _start_ui(sys.stderr)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s",
+                        handlers=[_ui.log_handler] if _ui else None)
     # commands that only look must not write into the log a live test is relying on
     _setup_file_log(args.dry_run or args.command in READ_ONLY)
     _install_signal_handlers()
@@ -2410,6 +2474,10 @@ def main(argv: list[str] | None = None) -> int:
     except GhostAPError as e:
         log.error("%s", e)
         return 1
+    finally:
+        if _ui is not None:
+            _ui.close()
+            _ui = None
 
 
 if __name__ == "__main__":

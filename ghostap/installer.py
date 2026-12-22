@@ -567,8 +567,13 @@ def _load_manifest(host: Host) -> dict | None:
     return data
 
 
+def _no_progress(text):
+    """The default for `progress`: draws nothing. See progress.py for the one that does."""
+    return _controller()._QuietStep()
+
+
 def apply_plan(host: Host, plan: Plan, choices: Choices, repo: Path = REPO,
-               say=lambda m: None) -> dict:
+               say=lambda m: None, progress=_no_progress) -> dict:
     """Perform the steps. The manifest is rewritten after every step, so if anything fails
     (or you press Ctrl-C) `--uninstall` can still undo what was done so far."""
     prior = _load_manifest(host)
@@ -605,56 +610,60 @@ def apply_plan(host: Host, plan: Plan, choices: Choices, repo: Path = REPO,
 
     for step in plan.steps:
         say(step.summary)
-        if step.kind == "packages":
-            host.run(step.cmd, env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"})
-            record(kind="packages", target="apt", action="created", pkgs=list(step.pkgs))
-        elif step.kind == "mkdir":
-            made = host.mkdir(step.target)
-            if made:
-                record(kind="mkdir", target=step.target, action="created", made=made,
-                       keep_on_uninstall=step.keep_on_uninstall)
-        elif step.kind == "file":
+        with progress(step.summary) as shown:
             if step.status == "same":
-                if not any(e["kind"] == "file" and e["target"] == step.target for e in entries):
-                    record(kind="file", target=step.target, action="unchanged",
+                shown.done("already in place")
+            if step.kind == "packages":
+                host.run(step.cmd, env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"})
+                record(kind="packages", target="apt", action="created", pkgs=list(step.pkgs))
+            elif step.kind == "mkdir":
+                made = host.mkdir(step.target)
+                if made:
+                    record(kind="mkdir", target=step.target, action="created", made=made,
                            keep_on_uninstall=step.keep_on_uninstall)
-                continue
-            bak = backup(step.target) if host.exists(step.target) else None
-            host.write(step.target, step.data, step.mode)
-            record(kind="file", target=step.target,
-                   action="replaced" if bak else "created", backup=bak,
-                   sha256=host.sha(step.target), mode=step.mode,
-                   keep_on_uninstall=step.keep_on_uninstall)
-        elif step.kind == "link":
-            if step.status == "same":
-                if not any(e["kind"] == "link" and e["target"] == step.target for e in entries):
-                    record(kind="link", target=step.target, action="unchanged")
+            elif step.kind == "file":
+                if step.status == "same":
+                    if not any(e["kind"] == "file" and e["target"] == step.target for e in entries):
+                        record(kind="file", target=step.target, action="unchanged",
+                               keep_on_uninstall=step.keep_on_uninstall)
+                    continue
+                bak = backup(step.target) if host.exists(step.target) else None
+                host.write(step.target, step.data, step.mode)
+                record(kind="file", target=step.target,
+                       action="replaced" if bak else "created", backup=bak,
+                       sha256=host.sha(step.target), mode=step.mode,
+                       keep_on_uninstall=step.keep_on_uninstall)
+            elif step.kind == "link":
+                if step.status == "same":
+                    if not any(e["kind"] == "link" and e["target"] == step.target for e in entries):
+                        record(kind="link", target=step.target, action="unchanged")
+                    host.make_executable(Path(step.link_to))
+                    continue
+                bak = backup(step.target) if host.exists(step.target) and \
+                    not host.is_symlink(step.target) else None
+                old = host.readlink(step.target) if host.is_symlink(step.target) else None
+                host.symlink(step.target, step.link_to)
                 host.make_executable(Path(step.link_to))
-                continue
-            bak = backup(step.target) if host.exists(step.target) and \
-                not host.is_symlink(step.target) else None
-            old = host.readlink(step.target) if host.is_symlink(step.target) else None
-            host.symlink(step.target, step.link_to)
-            host.make_executable(Path(step.link_to))
-            record(kind="link", target=step.target,
-                   action="replaced" if (bak or old) else "created",
-                   backup=bak, old_link=old, link_to=step.link_to)
-        elif step.kind == "cmd":
-            if step.status == "same":
-                continue
-            rc, out = host.run(step.cmd, check=step.check)
-            if rc != 0:
-                say(f"  (continuing: {' '.join(step.cmd)} returned {rc})")
-            if step.undo:
-                record(kind="cmd", target=step.target, action="created",
-                       cmd=list(step.cmd), undo=list(step.undo))
-        else:
-            raise InstallError(f"unknown step kind {step.kind}")
+                record(kind="link", target=step.target,
+                       action="replaced" if (bak or old) else "created",
+                       backup=bak, old_link=old, link_to=step.link_to)
+            elif step.kind == "cmd":
+                if step.status == "same":
+                    continue
+                rc, out = host.run(step.cmd, check=step.check)
+                if rc != 0:
+                    shown.fail(f"returned {rc}, continuing without it")
+                    say(f"  (continuing: {' '.join(step.cmd)} returned {rc})")
+                if step.undo:
+                    record(kind="cmd", target=step.target, action="created",
+                           cmd=list(step.cmd), undo=list(step.undo))
+            else:
+                raise InstallError(f"unknown step kind {step.kind}")
     return manifest
 
 
 def uninstall(host: Host, *, remove_config: bool = False, force: bool = False,
-              say=print) -> int:
+              say=print, progress=_no_progress) -> int:
     manifest = _load_manifest(host)
     if manifest is None:
         say("Nothing to uninstall: no install record found "
@@ -668,7 +677,8 @@ def uninstall(host: Host, *, remove_config: bool = False, force: bool = False,
                         + ", ".join(e.get("pkgs", [])))
         elif kind == "cmd":
             if e.get("undo"):
-                host.run(tuple(e["undo"]), check=False)
+                with progress(f"Running {' '.join(e['undo'])}"):
+                    host.run(tuple(e["undo"]), check=False)
                 say(f"undid: {' '.join(e['cmd'])}")
         elif kind in ("file", "link") and action == "unchanged" \
                 and not (e.get("keep_on_uninstall") and remove_config):
@@ -699,7 +709,8 @@ def uninstall(host: Host, *, remove_config: bool = False, force: bool = False,
         elif kind == "mkdir":
             for d in reversed(e.get("made", [])):
                 host.rmdir_if_empty(d)
-    host.run(("systemctl", "daemon-reload"), check=False)
+    with progress("Reloading systemd"):
+        host.run(("systemctl", "daemon-reload"), check=False)
     host.remove(MANIFEST)
     if remove_config:
         host.rmtree(BACKUPS)
@@ -968,6 +979,9 @@ def run(argv=None, *, io: IO | None = None, host: Host | None = None, shell=None
     ap.add_argument("--interface", default="wlan0")
     args = ap.parse_args(argv)
 
+    # Progress lines only when a person is at a real terminal, never for scripts or logs.
+    ui = ctl._start_ui(sys.stdout) if io is None else None
+    progress = ui.step if ui else _no_progress
     io = io or IO()
     host = host or Host()
     shell = shell or ctl.Shell()
@@ -976,11 +990,13 @@ def run(argv=None, *, io: IO | None = None, host: Host | None = None, shell=None
         if args.uninstall:
             if not root_ok and not args.dry_run:
                 raise InstallError("run it with sudo: sudo python3 install.py --uninstall")
-            return uninstall(host, remove_config=args.remove_config, force=args.force, say=io.say)
+            return uninstall(host, remove_config=args.remove_config, force=args.force, say=io.say,
+                             progress=progress)
 
         io.say("GhostAP installer" + ("  (dry run: nothing will be changed)" if args.dry_run else ""))
         io.say()
-        facts, findings = system_check(shell, args.interface)
+        with progress("Checking this Pi"):
+            facts, findings = system_check(shell, args.interface)
         explain_findings(io, findings)
         if any(f.level == ctl.BLOCK for f in findings):
             io.say()
@@ -1028,7 +1044,8 @@ def run(argv=None, *, io: IO | None = None, host: Host | None = None, shell=None
             return 0
         io.say()
         try:
-            apply_plan(host, plan, choices, say=lambda m: io.say(f"  - {m}"))
+            apply_plan(host, plan, choices, progress=progress,
+                       say=(lambda m: None) if ui else (lambda m: io.say(f"  - {m}")))
         except (InstallError, KeyboardInterrupt) as e:
             io.say()
             io.say(f"Stopped part-way: {e or 'interrupted'}")

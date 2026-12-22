@@ -42,6 +42,8 @@ TIMER, SERVICE = f"{UNIT}.timer", f"{UNIT}.service"
 MARK = pathlib.Path("/run/ghostap-timer-check.log")
 sh = ctl.Shell()
 results = []
+ui = None           # progress lines, when someone is watching a terminal (see main)
+current = None      # the stage being drawn
 
 
 def systemctl(*args):
@@ -79,15 +81,36 @@ def gone():
 
 def check(name, ok, detail=""):
     results.append(ok)
+    if ui:
+        if not ok:
+            current.fail("FAILED")
+        ui.line("+" if ok else "-", "32" if ok else "31",
+                f"  {'PASS' if ok else 'FAIL'}: {name}" + (f"   ({detail})" if detail else ""))
+        return
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"   ({detail})" if detail else ""))
 
 
 def info(msg):
-    print(f"  [info] {msg}")
+    if ui:
+        ui.line("*", "34", f"  {msg}")
+    else:
+        print(f"  [info] {msg}")
+
+
+def end_stage():
+    global current
+    if current:
+        current.__exit__(None, None, None)
+        current = None
 
 
 def stage(title):
-    print(f"\n{title}")
+    global current
+    end_stage()
+    if ui:
+        current = ui.step(title).__enter__()
+    else:
+        print(f"\n{title}")
 
 
 def child_arm_then_die():
@@ -113,6 +136,8 @@ def main():
     MARK.unlink(missing_ok=True)
     print(subprocess.run(["systemctl", "--version"], capture_output=True, text=True).stdout.splitlines()[0])
 
+    global ui
+    ui = ctl._start_ui(sys.stdout)
     try:
         stage("1. Arm, see it, disarm: a disarmed timer must never fire")
         arm(8, echo("S1"))
@@ -202,9 +227,11 @@ def main():
                 check("systemd ran recover with our arguments and it exited cleanly",
                       "nothing to undo" in log, "see journal below if this failed")
                 if "nothing to undo" not in log:
+                    end_stage()
                     print("      journal:\n      " + (log.strip().replace("\n", "\n      ") or "(empty)"))
                 check("network was not disturbed", ctl.wifi_connected(sh, cfg.interface))
     finally:
+        end_stage()
         ctl.disarm_rescue(sh)
         MARK.unlink(missing_ok=True)
 

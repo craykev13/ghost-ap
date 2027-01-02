@@ -993,6 +993,8 @@ def run(argv=None, *, io: IO | None = None, host: Host | None = None, shell=None
             return uninstall(host, remove_config=args.remove_config, force=args.force, say=io.say,
                              progress=progress)
 
+        if ui:
+            ui.banner()
         io.say("GhostAP installer" + ("  (dry run: nothing will be changed)" if args.dry_run else ""))
         io.say()
         with progress("Checking this Pi"):

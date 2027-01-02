@@ -31,6 +31,20 @@ SHOW_SECONDS_AFTER = 3   # don't bother with a clock on quick steps
 PATIENCE = 0.5           # longest a finished line may wait for a slow terminal
 SPINNER = "|/-\\"
 BLUE, GREEN, RED, YELLOW = "34", "32", "31", "33"
+BRIGHT_BLUE = "94"
+
+# The GhostAP wordmark, drawn by hand. The "A" leans one column left on every row, and that
+# is where the blue starts: after AP_COLUMN characters on the first row, one fewer on each row below.
+WORDMARK = r'''
+ d@@@@@@@@@@@  @@|                              [@@        /@@@     |@@@@@@@@o,
+@@@'`````````  @@hnnnno.   ,onnnnno,  ,nnnnnnn nd@@nnn    /@@\@\    |@@     \VA
+@@@    mmmmmm  @@P^^^*@@o :@@     @@: @@"""""" ""@@"""   /@@  \@\   |@@     /AV
+@@@    @@@@@@  @@|    @@@ |@@     @@| '@@@@@@,  |@@     /@@,,,,\@\  |@@@@@@@@P'
+@@@,,,,,,,;@@  @@|    @@@ :@@     @@:       @@  :@@    /@@@@@@@@@@\ |@@
+ *@@@@@@@@@@'  @@|    @@@  "@@@@@@@"  @@@@@@@P   "@@@ /@@'      \@@ |@@
+'''.strip("\n").split("\n")
+WORDMARK_WIDTH = max(map(len, WORDMARK))
+AP_COLUMN = 59
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
@@ -52,6 +66,18 @@ def sweep(text: str, tick: int) -> str:
         return text
     i = spots[tick % len(spots)]
     return text[:i] + text[i].upper() + text[i + 1:]
+
+
+def wordmark(columns: int, color: bool = True) -> str:
+    """The wordmark with a blue AP, or just the name where the art would wrap."""
+    if columns < WORDMARK_WIDTH:
+        rows, cut = ["GhostAP"], len("Ghost")
+    else:
+        rows, cut = WORDMARK, AP_COLUMN
+    if not color:
+        return "\n".join(rows)
+    return "\n".join(f"{row[:cut - i]}\x1b[{BRIGHT_BLUE}m{row[cut - i:]}\x1b[0m"
+                     for i, row in enumerate(rows))
 
 
 class Step:
@@ -108,6 +134,10 @@ class Console:
         """A permanent line. If a step is being drawn, it goes above it."""
         with self.lock:
             self._write(f"\r\x1b[K{self._tag(mark, color)} {text}\n", self.patience)
+
+    def banner(self) -> None:
+        with self.lock:
+            self._write(f"\n{wordmark(self._columns(), self.color)}\n\n", self.patience)
 
     def close(self) -> None:
         self._halt()

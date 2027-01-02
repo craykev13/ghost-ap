@@ -2418,8 +2418,27 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _greet(p: argparse.ArgumentParser, typed: list[str]) -> int | None:
+    """`ghostap` or `ghostap --help` typed at a terminal: show the wordmark first. A bare
+    `ghostap` then gets the full help. It still counts as a usage error, as it does in scripts."""
+    if typed not in ([], ["-h"], ["--help"]):
+        return None
+    ui = _start_ui(sys.stdout)
+    if ui is None:
+        return None
+    ui.banner()
+    ui.close()
+    if typed:
+        return None     # argparse prints the help
+    p.print_help()
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
+    greeted = _greet(p, sys.argv[1:] if argv is None else argv)
+    if greeted is not None:
+        return greeted
     args = p.parse_args(argv)
     if (args.commit or args.abort) and args.command != "test":
         p.error("--commit and --abort only apply to the 'test' command")

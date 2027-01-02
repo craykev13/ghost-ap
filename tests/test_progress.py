@@ -234,6 +234,63 @@ class WhenItIsUsedTests(unittest.TestCase):
             self.assertNotIn(cmd, ctl.WATCHED)
 
 
+class WordmarkTests(Terminal):
+    def test_fits_a_standard_terminal_and_is_plain_ascii(self):
+        self.assertEqual(len(prog.WORDMARK), 6)
+        self.assertLessEqual(prog.WORDMARK_WIDTH, 80)
+        self.assertTrue("".join(prog.WORDMARK).isascii())
+
+    def test_blue_starts_on_the_left_edge_of_the_a(self):
+        for row in prog.wordmark(80).split("\n"):
+            before, after = row.split("\x1b[94m")
+            self.assertTrue(before.endswith(" "), row)
+            self.assertTrue(after.startswith("/"), row)
+
+    def test_color_never_changes_the_art(self):
+        plain = re.sub(r"\x1b\[\d+m", "", prog.wordmark(80))
+        self.assertEqual(plain, "\n".join(prog.WORDMARK))
+        self.assertEqual(prog.wordmark(80, color=False), plain)
+
+    def test_a_narrow_terminal_gets_the_name(self):
+        self.assertEqual(prog.wordmark(prog.WORDMARK_WIDTH - 1, color=False), "GhostAP")
+        self.assertEqual(prog.wordmark(40), "Ghost\x1b[94mAP\x1b[0m")
+        self.ui.banner()        # this terminal is 60 columns wide
+        self.assertEqual(self.output().split(), ["GhostAP"])
+
+    def ghostap(self, *args, tty=True):
+        argv = [sys.executable, str(ROOT / "ghostap" / "controller.py"), *args]
+        env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "COLUMNS")}
+        env["TERM"] = "xterm"
+        if not tty:
+            r = subprocess.run(argv, capture_output=True, text=True, env=env)
+            return r.returncode, r.stdout + r.stderr
+        master, slave = pty.openpty()
+        termios.tcsetwinsize(slave, (50, 80))
+        code = subprocess.run(argv, stdout=slave, stderr=slave, env=env).returncode
+        os.set_blocking(master, False)
+        out = os.read(master, 65536).decode().replace("\r\n", "\n")
+        os.close(slave)
+        os.close(master)
+        return code, out
+
+    def test_typing_just_ghostap_shows_it_above_the_help(self):
+        for args, want in (((), 2), (("--help",), 0)):
+            code, out = self.ghostap(*args)
+            self.assertEqual(code, want)
+            self.assertIn(prog.wordmark(80), out)
+            self.assertLess(out.index("@@@@"), out.index("usage: ghostap"))
+
+    def test_scripts_see_no_difference(self):
+        code, out = self.ghostap(tty=False)
+        self.assertEqual(code, 2)
+        self.assertIn("required: command", out)
+        self.assertNotIn("@@", out)
+        self.assertNotIn("@@", self.ghostap("--help", tty=False)[1])
+
+    def test_everyday_commands_stay_quiet(self):
+        self.assertNotIn("@@", self.ghostap("example-config")[1])
+
+
 class InstallerTests(Terminal):
     def install(self, runner, steps):
         with tempfile.TemporaryDirectory() as d:

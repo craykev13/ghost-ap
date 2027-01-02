@@ -37,6 +37,7 @@ import socket
 import stat
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import tomllib
@@ -2368,6 +2369,38 @@ COMMANDS = {"start": cmd_start, "stop": cmd_stop, "status": cmd_status,
             "schema": None, "example-config": None}
 
 
+# What plain `ghostap` lists. The commands systemd and NetworkManager run for themselves are
+# left out; `ghostap --help` has everything.
+GUIDE = (
+    ("Look around (no sudo needed)", (
+        ("status", "see which mode the Pi is in"),
+        ("preflight", "check that GhostAP will work here"),
+    )),
+    ("Make changes (use sudo)", (
+        ("test", "try the access point; drops WiFi, then reverts by itself"),
+        ("start", "join WiFi, or start the access point"),
+        ("stop", "stop the access point, back to WiFi"),
+        ("recover", "check what's really running and fix it"),
+        ("snapshot", "save the radio's state for troubleshooting"),
+        ("gui-password", "set the admin page password"),
+    )),
+)
+
+
+def render_guide(columns: int) -> str:
+    """The short list. Descriptions wrap under themselves, so it stays readable on a phone."""
+    left = 2 + max(len(name) for _, rows in GUIDE for name, _ in rows) + 2
+    room = max(columns - left, 20)
+    out = textwrap.wrap("Join WiFi at boot, or fall back to your own access point.", max(columns, 20))
+    for title, rows in GUIDE:
+        out += ["", title]
+        for name, text in rows:
+            first, *rest = textwrap.wrap(text, room)
+            out.append(f"  {name}".ljust(left) + first)
+            out += [" " * left + line for line in rest]
+    return "\n".join([*out, "", "Everything else: ghostap --help"])
+
+
 def _install_signal_handlers() -> None:
     def stop(signum, frame):
         raise Interrupted(f"interrupted by signal {signum}")
@@ -2418,9 +2451,9 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _greet(p: argparse.ArgumentParser, typed: list[str]) -> int | None:
+def _greet(typed: list[str]) -> int | None:
     """`ghostap` or `ghostap --help` typed at a terminal: show the wordmark first. A bare
-    `ghostap` then gets the full help. It still counts as a usage error, as it does in scripts."""
+    `ghostap` then gets the short list. It still counts as a usage error, as it does in scripts."""
     if typed not in ([], ["-h"], ["--help"]):
         return None
     ui = _start_ui(sys.stdout)
@@ -2430,13 +2463,13 @@ def _greet(p: argparse.ArgumentParser, typed: list[str]) -> int | None:
     ui.close()
     if typed:
         return None     # argparse prints the help
-    p.print_help()
+    print(render_guide(shutil.get_terminal_size().columns))
     return 2
 
 
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
-    greeted = _greet(p, sys.argv[1:] if argv is None else argv)
+    greeted = _greet(sys.argv[1:] if argv is None else argv)
     if greeted is not None:
         return greeted
     args = p.parse_args(argv)

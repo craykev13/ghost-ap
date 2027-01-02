@@ -273,12 +273,24 @@ class WordmarkTests(Terminal):
         os.close(master)
         return code, out
 
-    def test_typing_just_ghostap_shows_it_above_the_help(self):
-        for args, want in (((), 2), (("--help",), 0)):
+    def test_it_sits_above_the_command_list_and_the_full_help(self):
+        for args, want, below in (((), 2, ctl.render_guide(80)), (("--help",), 0, "usage: ghostap")):
             code, out = self.ghostap(*args)
             self.assertEqual(code, want)
             self.assertIn(prog.wordmark(80), out)
-            self.assertLess(out.index("@@@@"), out.index("usage: ghostap"))
+            self.assertLess(out.index("@@@@"), out.index(below))
+
+    def test_the_command_list_is_real_commands_and_fits(self):
+        names = [name for _, rows in ctl.GUIDE for name, _ in rows]
+        self.assertLessEqual(set(names), set(ctl.COMMANDS))
+        for internal in ("event", "failover", "apply-request"):
+            self.assertNotIn(internal, names)
+        for columns in (40, 60, 80):
+            self.assertLessEqual(max(map(len, ctl.render_guide(columns).split("\n"))), columns)
+
+    def test_commands_listed_as_not_needing_sudo_really_only_look(self):
+        for name, _ in ctl.GUIDE[0][1]:
+            self.assertIn(name, ctl.READ_ONLY)
 
     def test_scripts_see_no_difference(self):
         code, out = self.ghostap(tty=False)
